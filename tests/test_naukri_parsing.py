@@ -126,3 +126,63 @@ def test_cut_numbers_in_a_card_fall_back_to_not_disclosed():
 ])
 def test_real_salary_formats_still_match(text, expected):
     assert match_salary(text) == expected
+
+
+def _scraper_with_cards(monkeypatch, cards):
+    pytest.importorskip("selenium")
+    import src.scraper.job_scraper as js
+
+    state = {"quit": 0}
+
+    class FakeDriver:
+        def get(self, url): pass
+        def find_elements(self, *a, **k): return cards
+        def quit(self): state["quit"] += 1
+
+    class FakeManager:
+        def install(self): return "chromedriver"
+
+    monkeypatch.setattr(js.webdriver, "Chrome", lambda **k: FakeDriver())
+    monkeypatch.setattr(js, "ChromeDriverManager", FakeManager)
+    monkeypatch.setattr(js.time, "sleep", lambda s: None)
+    return js, state
+
+
+def _card(text):
+    class Card:
+        def __init__(self): self.text = text
+        def find_element(self, *a, **k): raise Exception("not needed")
+        def get_attribute(self, name): return ""
+    return Card()
+
+
+def test_blank_cards_are_skipped_and_do_not_use_up_the_limit(monkeypatch):
+    """Regression: empty placeholder cards showed up as blank rows and counted towards max_jobs."""
+    real = [_card(f"Python Developer {i}\nAcme\n3-6 Lacs PA") for i in range(3)]
+    js, state = _scraper_with_cards(monkeypatch, [_card(""), _card("   "), *real])
+    jobs = js.NaukriScraper().search_jobs("python", max_jobs=2)
+    assert [j.title for j in jobs] == ["Python Developer 0", "Python Developer 1"]
+    assert state["quit"] == 1
+
+
+def test_chrome_is_closed_even_when_scanning_fails(monkeypatch):
+    js, state = _scraper_with_cards(monkeypatch, [])
+
+    class Boom(Exception):
+        pass
+
+    def broken(self, *a, **k):
+        raise Boom("page crashed")
+
+    monkeypatch.setattr(js.webdriver, "Chrome", lambda **k: type("D", (), {
+        "get": lambda self, url: None, "find_elements": broken, "quit": lambda self: state.__setitem__("quit", state["quit"] + 1)})())
+    with pytest.raises(Boom):
+        js.NaukriScraper().search_jobs("python")
+    assert state["quit"] == 1
+
+
+def test_an_empty_page_explains_itself(monkeypatch):
+    js, _ = _scraper_with_cards(monkeypatch, [])
+    scraper = js.NaukriScraper()
+    assert scraper.search_jobs("python") == []
+    assert "no listing cards" in scraper.last_info

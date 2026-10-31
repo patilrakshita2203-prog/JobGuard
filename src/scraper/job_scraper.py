@@ -83,7 +83,11 @@ class BaseScraper:
 # Naukri.com scraper
 class NaukriScraper(BaseScraper):
 
+    #: short human-readable note about the last scan (shown in the dashboard when nothing was found)
+    last_info = ""
+
     def search_jobs(self, keyword="software engineer", max_jobs=10):
+        self.last_info = ""
 
         options = Options()
 
@@ -101,77 +105,88 @@ class NaukriScraper(BaseScraper):
 
         url = f"https://www.naukri.com/{keyword.replace(' ', '-')}-jobs?k={keyword.replace(' ', '%20')}"
 
-        driver.get(url)
-        print("Opened URL:", url)
+        try:
+            driver.get(url)
+            print("Opened URL:", url)
 
-        time.sleep(5)
+            time.sleep(5)
 
-        cards = driver.find_elements(
+            cards = driver.find_elements(
             
-            By.XPATH,
-            "//div[contains(@class,'cust-job-tuple')]"
+                By.XPATH,
+                "//div[contains(@class,'cust-job-tuple')]"
             
-        )
-        print("Cards found:", len(cards))
-
-        jobs = []
-
-        for card in cards[:max_jobs]:
-
-            try:
-
-                title = card.text.strip().split("\n")[0]
-
-                company = ""
-                location = ""
-                salary = ""
-
-                try:
-                    company = card.find_element(By.CLASS_NAME, "comp-name").text
-                except:
-                    pass
-
-                try:
-                    location = card.find_element(By.CLASS_NAME, "locWdth").text
-                except:
-                    pass
-
-                full_text = card.text.strip()
-
-                # Salary + experience: Naukri shows "3-6 Lacs PA" (the old check only
-                # looked for the rupee sign / "LPA" / "Lakhs", so it never matched)
-                try:
-                    card_html = card.get_attribute("outerHTML") or ""
-                except Exception:
-                    card_html = ""
-                salary = extract_salary(card_html, full_text) or NOT_DISCLOSED
-                experience = extract_experience(card_html, full_text)
-
-                if DEBUG_SCRAPER and not jobs:  # dump the first card so selectors can be fixed fast
-                    try:
-                        with open("debug_naukri_card.html", "w", encoding="utf-8") as f:
-                            f.write(card_html)
-                    except OSError:
-                        pass
-                if DEBUG_SCRAPER:
-                    print(f"[debug] {title[:40]!r} salary={salary!r} experience={experience!r}")
-
-                job = JobPosting(
-                    title=title,
-                    company=company,
-                    location=location,
-                    salary_range=salary,
-                    experience=experience,
-                    description=full_text,
-                    source_platform="Naukri"
+            )
+            print("Cards found:", len(cards))
+            if not cards:
+                self.last_info = (
+                    "Naukri returned no listing cards. The page may be showing a verification check "
+                    "or its layout may have changed. Try again, or set JOBGUARD_SCRAPER_DEBUG=true."
                 )
 
-                jobs.append(job)
+            jobs = []
 
-            except Exception as e:
-                print("Error:", e)
+            for card in cards:
 
-        driver.quit()
+                if len(jobs) >= max_jobs:
+                    break
+
+                try:
+
+                    title = card.text.strip().split("\n")[0].strip()
+                    if not title:  # empty or placeholder card (ads, hidden cards)
+                        continue
+
+                    company = ""
+                    location = ""
+                    salary = ""
+
+                    try:
+                        company = card.find_element(By.CLASS_NAME, "comp-name").text
+                    except:
+                        pass
+
+                    try:
+                        location = card.find_element(By.CLASS_NAME, "locWdth").text
+                    except:
+                        pass
+
+                    full_text = card.text.strip()
+
+                    # Salary + experience: Naukri shows "3-6 Lacs PA" (the old check only
+                    # looked for the rupee sign / "LPA" / "Lakhs", so it never matched)
+                    try:
+                        card_html = card.get_attribute("outerHTML") or ""
+                    except Exception:
+                        card_html = ""
+                    salary = extract_salary(card_html, full_text) or NOT_DISCLOSED
+                    experience = extract_experience(card_html, full_text)
+
+                    if DEBUG_SCRAPER and not jobs:  # dump the first card so selectors can be fixed fast
+                        try:
+                            with open("debug_naukri_card.html", "w", encoding="utf-8") as f:
+                                f.write(card_html)
+                        except OSError:
+                            pass
+                    if DEBUG_SCRAPER:
+                        print(f"[debug] {title[:40]!r} salary={salary!r} experience={experience!r}")
+
+                    job = JobPosting(
+                        title=title,
+                        company=company,
+                        location=location,
+                        salary_range=salary,
+                        experience=experience,
+                        description=full_text,
+                        source_platform="Naukri"
+                    )
+
+                    jobs.append(job)
+
+                except Exception as e:
+                    print("Error:", e)
+        finally:
+            driver.quit()
 
         return jobs
 
