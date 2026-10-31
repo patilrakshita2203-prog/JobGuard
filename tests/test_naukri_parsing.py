@@ -106,3 +106,23 @@ def test_scraper_uses_the_parser(monkeypatch):
     assert len(jobs) == 1
     assert jobs[0].salary_range == "3-6 Lacs PA"
     assert jobs[0].experience == "0-2 Yrs"
+
+
+@pytest.mark.parametrize("text", ["1,000-2 Lacs PA", "10,00,000-2 Lacs PA"])
+def test_a_number_is_never_cut_in_the_middle(text):
+    """Regression: '1,000-2 Lacs PA' was shown as the salary '000-2 Lacs PA'."""
+    assert match_salary(text) is None
+
+
+def test_cut_numbers_in_a_card_fall_back_to_not_disclosed():
+    assert extract_salary(card('<span class="sal-wrap"><span>1,000-2 Lacs PA</span></span>')) == NOT_DISCLOSED
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("₹ 4,00,000 - 6,00,000 /year", "₹ 4,00,000 - 6,00,000 /year"),
+    ("₹ 20,000 - 30,000 /month", "₹ 20,000 - 30,000 /month"),
+    ("0-2 Lacs PA", "0-2 Lacs PA"),
+    ("2.5-4 Lacs PA", "2.5-4 Lacs PA"),
+])
+def test_real_salary_formats_still_match(text, expected):
+    assert match_salary(text) == expected

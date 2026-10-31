@@ -19,7 +19,10 @@ except ImportError:  # pragma: no cover
 
 NOT_DISCLOSED = "Not Disclosed"
 
-_NUM = r"\d{1,3}(?:[.,]\d{1,2})?"
+# A number may not start in the middle of a longer one: "1,000-2 Lacs PA" must not
+# be read as "000-2 Lacs PA".
+_NUM = r"(?<![\d.,])\d{1,3}(?:[.,]\d{1,2})?"
+_NUM_ALONE = r"(?<![\d.,\-\u2013\u2014])\d{1,3}(?:[.,]\d{1,2})?"   # also not the tail of a range
 _RANGE_SEP = r"\s*(?:-|–|—|to)\s*"
 _PA = r"(?:\s*(?:p\.?\s?a\.?|per\s+annum|per\s+year|/\s*year|/\s*yr))?"
 
@@ -30,7 +33,7 @@ _SALARY_PATTERNS = [
         re.I,
     ),
     # 6 Lacs PA | 12 LPA
-    re.compile(rf"(?:₹|rs\.?|inr)?\s*{_NUM}\s*(?:lacs?|lakhs?|lpa)\b{_PA}", re.I),
+    re.compile(rf"(?:₹|rs\.?|inr)?\s*{_NUM_ALONE}\s*(?:lacs?|lakhs?|lpa)\b{_PA}", re.I),
     # ₹ 15,000 - 25,000 per month | ₹30,000
     re.compile(
         r"(?:₹|rs\.?|inr)\s*\d[\d,]*(?:" + _RANGE_SEP + r"(?:₹|rs\.?|inr)?\s*\d[\d,]*)?"
@@ -39,7 +42,7 @@ _SALARY_PATTERNS = [
     ),
     # 15,000 - 25,000 /month  (no currency symbol)
     re.compile(
-        r"\d{1,3}(?:,\d{2,3})+" + _RANGE_SEP + r"\d{1,3}(?:,\d{2,3})+"
+        r"(?<![\d,.])\d{1,3}(?:,\d{2,3})+" + _RANGE_SEP + r"\d{1,3}(?:,\d{2,3})+"
         r"(?:\s*(?:/|per|a)\s*(?:month|mo|year|yr|annum)|\s*p\.?\s?[am]\.?)?",
         re.I,
     ),
