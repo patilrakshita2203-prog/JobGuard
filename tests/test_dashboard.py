@@ -103,3 +103,33 @@ def test_metric_numbers_do_not_wrap_onto_two_lines():
     """Regression: 81.8% was split into 81. and 8% inside the narrow metric cards."""
     source = (ROOT / "app.py").read_text(encoding="utf-8")
     assert "white-space: nowrap" in source
+
+
+def _open_scanner_with(monkeypatch, jobs, info):
+    pytest.importorskip("selenium")
+    import src.scraper.internshala_scraper as ish
+
+    monkeypatch.setattr(ish.InternshalaScraper, "search_jobs", lambda self, keyword="", max_jobs=10: jobs)
+    monkeypatch.setattr(ish.InternshalaScraper, "last_info", info)
+    at = AppTest.from_file(str(ROOT / "app.py"), default_timeout=180).run()
+    menu = at.sidebar.radio(key="nav_page")
+    menu.set_value(menu.options[2]).run()
+    [s for s in at.selectbox if s.label and "Platform" in s.label][0].select("Internshala").run()
+    return _click(at, "START SCAN")
+
+
+def test_a_scan_that_finds_nothing_says_why_instead_of_showing_a_blank_page(monkeypatch):
+    """Regression: an empty Internshala scan showed nothing at all."""
+    at = _open_scanner_with(monkeypatch, [], "Test reason: no listings were recognised")
+    assert not at.exception
+    assert any("Test reason" in w.value for w in at.warning)
+    assert "scan" not in at.session_state
+
+
+def test_a_note_about_where_the_listings_came_from_is_shown(monkeypatch):
+    import src.scraper.internshala_scraper as ish
+
+    job = ish.JobPosting(title="Python Intern", company="Acme", description="Work with Python", source_platform="Internshala")
+    at = _open_scanner_with(monkeypatch, [job], "Read 1 listings from https://internshala.com/jobs/")
+    assert not at.exception
+    assert any("Read 1 listings" in c.value for c in at.caption)

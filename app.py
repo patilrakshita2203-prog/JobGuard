@@ -1382,6 +1382,14 @@ def page_live():
                     max_jobs=max_jobs
                 )
 
+                if not jobs:
+                    st.session_state.pop('scan', None)
+                    st.warning(
+                        "⚠️ No listings were found. "
+                        + (getattr(scraper, "last_info", "") or "The page returned nothing. Try again or use another keyword.")
+                    )
+                    return
+
                 live_results = []
                 probs = []
 
@@ -1403,6 +1411,7 @@ def page_live():
 
                 st.session_state['scan'] = {
                     "jobs": jobs, "probs": probs, "platform": platform,
+                    "note": getattr(scraper, "last_info", ""),
                     "df": pd.DataFrame(live_results),
                 }
                 st.session_state.pop('scan_ai', None)
@@ -1417,6 +1426,8 @@ def page_live():
     if scan and scan["jobs"]:
         jobs = scan["jobs"]
         st.success(f"✅ Scraped {len(jobs)} jobs from {scan['platform']}")
+        if scan.get("note"):
+            st.caption(scan["note"])
         st.dataframe(scan["df"], width="stretch")
 
         st.markdown("---")
