@@ -18,7 +18,7 @@ Fake postings that ask for a registration fee, move candidates to WhatsApp or pr
 
 | Held-out F1 | ROC-AUC | Recall | Precision | Test set | Automated tests |
 |:---:|:---:|:---:|:---:|:---:|:---:|
-| 0.83 | 0.988 | 0.88 | 0.79 | 3,576 postings, 173 fraudulent | 110 |
+| 0.83 | 0.988 | 0.88 | 0.79 | 3,576 postings, 173 fraudulent | 140 |
 
 ## Features
 
@@ -78,8 +78,8 @@ The scanner exists to test the model on real, current listings, not only on the 
 flowchart TD
     A["User chooses portal, keyword and number of listings"] --> B["Selenium starts Chrome"]
     B --> C["Open the portal's search page for the keyword"]
-    C --> D["Wait for the page to render<br/>scroll once on Internshala"]
-    D --> E["Locate listing cards in the page HTML"]
+    C --> D["Wait for the page to render<br/>close sign-up pop-ups, scroll to load more"]
+    D --> E["Locate the listings<br/>Naukri: card elements<br/>Internshala: job-detail links"]
     E --> F["Extract title, company, location,<br/>salary, experience and the card text"]
     F --> G["Normalize salary and experience<br/>for example 3-6 Lacs PA"]
     G --> H["Score every listing<br/>model, SHAP, red flags"]
@@ -92,6 +92,7 @@ flowchart TD
 | Internshala | `internshala.com/jobs/<keyword>-jobs` | Listing cards: title, company, location, stipend and card text |
 
 - **Why Selenium.** Naukri builds its result list with JavaScript, so a plain HTTP request does not return the listings, and Internshala loads more results as the page scrolls. Selenium drives a real Chrome window for both, which is why scanning only works when JobGuard runs on a machine with Chrome installed.
+- **Resilient listing detection.** Internshala listings are found by their `/job/detail/` links instead of CSS class names, so a redesign of the page markup does not break the scanner, and advertisements (which have no such link) are left out. Sign-up pop-ups are dismissed. If no page yields listings, the dashboard explains why and a copy of the page is saved as `debug_internshala.html` and `debug_internshala.png` for diagnosis. Naukri's blank placeholder cards are skipped and do not count towards the limit.
 - **Salary and experience parsing.** Naukri writes salaries such as `3-6 Lacs PA` and hides the rupee sign in an icon. `src/scraper/naukri_parsing.py` reads the salary and experience elements and falls back to pattern matching on the card text if the page layout changes. It is covered by unit tests with realistic card HTML.
 - **Scope and limits.** Between 5 and 25 listings per scan, fixed waiting times between steps, search result pages only and nothing behind a login. Listings are not saved and never used for training; the only trace is the job title and score that the API records in its prediction history, which `JOBGUARD_LOG_PREDICTIONS=false` turns off.
 - **Responsible use.** Portals may restrict automated access in their terms of use. Scanning is intended for personal and educational use at low volume, and `JOBGUARD_ENABLE_SCRAPING=false` switches it off for hosted deployments.
@@ -172,7 +173,7 @@ curl -X POST http://127.0.0.1:8000/predict \
 | Dashboard | Streamlit, Plotly, ReportLab (PDF) |
 | Data collection | Selenium, Beautiful Soup |
 | Language model | Google Gemini with a rule-based fallback |
-| Quality | pytest (110 tests), GitHub Actions |
+| Quality | pytest (140 tests), GitHub Actions |
 
 ## Getting started
 
