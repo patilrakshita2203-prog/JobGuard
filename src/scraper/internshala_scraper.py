@@ -1,11 +1,25 @@
+import logging
+import os
+import re
 import time
 from dataclasses import dataclass, asdict
+from urllib.parse import quote
 
 from selenium import webdriver
-from selenium.webdriver.common.by import By
+from selenium.common.exceptions import TimeoutException
 from selenium.webdriver.chrome.options import Options
+from selenium.webdriver.common.by import By
+from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import WebDriverWait
-from selenium.webdriver.support import expected_conditions as EC
+
+try:
+    from src.scraper.internshala_parsing import parse_listing_page
+except ImportError:  # running this file directly: python src/scraper/internshala_scraper.py
+    from internshala_parsing import parse_listing_page
+
+logger = logging.getLogger(__name__)
+
+DETAIL_LINK_CSS = "a[href*='/job/detail/'], a[href*='/internship/detail/']"
 
 
 @dataclass
@@ -32,252 +46,131 @@ class JobPosting:
 
 
 class InternshalaScraper:
+    """Reads job listings from Internshala search pages with a real Chrome window."""
+
+    #: short human-readable note about the last scan (shown in the dashboard)
+    last_info = ""
+    #: seconds to wait for listings to appear on each page
+    wait_seconds = 20
+
+    @staticmethod
+    def candidate_urls(keyword: str):
+        """Search pages to try, best first. The first one that yields listings wins."""
+        keyword = (keyword or "").strip() or "python"
+        slug = re.sub(r"[^a-z0-9]+", "-", keyword.lower()).strip("-") or "python"
+        return [
+            f"https://internshala.com/jobs/keywords-{quote(keyword)}/",   # keyword search
+            f"https://internshala.com/jobs/{slug}-jobs/",                 # category page
+            "https://internshala.com/jobs/",                              # general list
+        ]
+
+    def _options(self):
+        options = Options()
+        options.add_argument("--start-maximized")
+        options.add_argument("--lang=en-US")
+        options.add_argument("user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+        if os.getenv("JOBGUARD_SCRAPER_HEADLESS", "").strip().lower() in {"1", "true", "yes", "on"}:
+            options.add_argument("--headless=new")
+        return options
+
+    def _wait_for_listings(self, driver):
+        try:
+            WebDriverWait(driver, self.wait_seconds).until(
+                lambda d: d.find_elements(By.CSS_SELECTOR, DETAIL_LINK_CSS)
+            )
+        except TimeoutException:
+            logger.info("No listing links appeared within %s seconds", self.wait_seconds)
+
+    @staticmethod
+    def _dismiss_popups(driver):
+        """The site shows a sign-up pop-up over the listings; close it so it cannot get in the way."""
+        try:
+            driver.find_element(By.TAG_NAME, "body").send_keys(Keys.ESCAPE)
+        except Exception:
+            pass
+        try:
+            driver.execute_script(
+                "document.querySelectorAll('.modal-backdrop').forEach(e => e.remove());"
+                "document.querySelectorAll('.modal.show, .modal.in').forEach(e => e.style.display = 'none');"
+                "document.body.classList.remove('modal-open'); document.body.style.overflow = 'auto';"
+            )
+        except Exception:
+            pass
+
+    @staticmethod
+    def _scroll(driver):
+        """Scroll a few times so lazily loaded listings are added to the page."""
+        for _ in range(3):
+            try:
+                driver.execute_script("window.scrollTo(0, document.body.scrollHeight);")
+            except Exception:
+                return
+            time.sleep(1.5)
+
+    @staticmethod
+    def _save_debug(driver):
+        """Keep a copy of the last page so a layout change can be diagnosed."""
+        try:
+            with open("debug_internshala.html", "w", encoding="utf-8") as f:
+                f.write(driver.page_source)
+        except Exception:
+            pass
+        try:
+            driver.save_screenshot("debug_internshala.png")
+        except Exception:
+            pass
+
+    @staticmethod
+    def _to_posting(item) -> JobPosting:
+        return JobPosting(
+            title=item["title"], company=item["company"], location=item["location"],
+            salary_range=item["salary_range"], experience=item["experience"],
+            description=item["description"], source_platform="Internshala",
+        )
 
     def search_jobs(self, keyword="python", max_jobs=10):
-
-        options = Options()
-
-        # Uncomment to run headless
-        # options.add_argument("--headless")
-
-        options.add_argument("--start-maximized")
-        options.add_argument("--disable-blink-features=AutomationControlled")
-        options.add_argument("user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
-
-        driver = webdriver.Chrome(options=options)
-
-        jobs = []
+        self.last_info = ""
+        urls = self.candidate_urls(keyword)
+        driver = webdriver.Chrome(options=self._options())
 
         try:
+            for position, url in enumerate(urls):
+                logger.info("Opening %s", url)
+                driver.get(url)
+                self._wait_for_listings(driver)
+                self._dismiss_popups(driver)
+                self._scroll(driver)
 
-            url = f"https://internshala.com/jobs/{keyword.replace(' ', '-')}-jobs"
+                found = parse_listing_page(driver.page_source, max_jobs)
+                if found:
+                    self.last_info = f"Read {len(found)} listings from {url}"
+                    if position == len(urls) - 1:
+                        self.last_info += (
+                            f" (no results were found for '{keyword}', so these come from the general jobs list)"
+                        )
+                    return [self._to_posting(item) for item in found]
 
-            print(f"Navigating to: {url}")
-            driver.get(url)
-
-            # Wait for page to load
-            print("Waiting for page to load...")
-            WebDriverWait(driver, 15).until(
-                EC.presence_of_element_located(
-                    (By.TAG_NAME, "body")
-                )
+            self._save_debug(driver)
+            self.last_info = (
+                "No listings were recognised on any Internshala page that was tried. The site may be asking "
+                "for a login or a human check, or its layout may have changed. A copy of the last page was "
+                "saved as debug_internshala.html and debug_internshala.png in the folder you started the app from."
             )
-
-            # Wait extra time for JavaScript to render
-            time.sleep(5)
-
-            # Scroll down to load more jobs
-            print("Scrolling to load more jobs...")
-            driver.execute_script("window.scrollTo(0, document.body.scrollHeight);")
-            time.sleep(3)
-
-            # Try multiple selectors to find job cards
-            cards = []
-            
-            # Selector 1: Main job card container
-            try:
-                cards = driver.find_elements(By.XPATH, "//div[@class='individual_internship']")
-                print(f"Found {len(cards)} cards with selector 1")
-            except:
-                pass
-
-            # Selector 2: Fallback - any div with data attributes
-            if not cards:
-                try:
-                    cards = driver.find_elements(By.XPATH, "//div[contains(@class,'individual')]")
-                    print(f"Found {len(cards)} cards with selector 2")
-                except:
-                    pass
-
-            # Selector 3: Link-based approach
-            if not cards:
-                try:
-                    job_links = driver.find_elements(By.XPATH, "//a[contains(@href,'/jobs/')]")
-                    print(f"Found {len(job_links)} job links")
-                except:
-                    pass
-
-            print(f"TOTAL CARDS FOUND: {len(cards)}")
-
-            if not cards:
-                print("No job cards found. Trying to get page source...")
-                # Print a small part of HTML for debugging
-                page_source = driver.page_source
-                if "internship" in page_source.lower():
-                    print("✓ Page contains 'internship' text")
-                else:
-                    print("✗ Page doesn't contain 'internship' text")
-                return []
-
-            for idx, card in enumerate(cards[:max_jobs]):
-
-                try:
-                    # Get the entire text content first
-                    card_text = card.text
-                    print(f"\n--- Card {idx} ---")
-                    print(card_text[:200])  # Print first 200 chars for debugging
-
-                    # TITLE - Try multiple selectors
-                    title = "N/A"
-
-                    # Try h3 with job-internship-name class
-                    try:
-                        title = card.find_element(By.XPATH, ".//h3[@class='job-internship-name']").text.strip()
-                    except:
-                        pass
-
-                    # Try any h3
-                    if title == "N/A":
-                        try:
-                            title = card.find_element(By.XPATH, ".//h3").text.strip()
-                        except:
-                            pass
-
-                    # Try span with job title
-                    if title == "N/A":
-                        try:
-                            title = card.find_element(By.XPATH, ".//span[@class='job-title']").text.strip()
-                        except:
-                            pass
-
-                    # Try first link text as fallback
-                    if title == "N/A":
-                        try:
-                            title = card.find_element(By.XPATH, ".//a").text.strip()
-                            if len(title) > 100:  # If too long, reset
-                                title = "N/A"
-                        except:
-                            pass
-
-                    # COMPANY - Try multiple selectors
-                    company = "N/A"
-
-                    # Try p with company-name class
-                    try:
-                        company = card.find_element(By.XPATH, ".//p[@class='company-name']").text.strip()
-                    except:
-                        pass
-
-                    # Try any company link
-                    if company == "N/A":
-                        try:
-                            company = card.find_element(By.XPATH, ".//a[@class='company_link']").text.strip()
-                        except:
-                            pass
-
-                    # Try any p tag
-                    if company == "N/A":
-                        try:
-                            p_tags = card.find_elements(By.XPATH, ".//p")
-                            if p_tags:
-                                company = p_tags[0].text.strip()
-                        except:
-                            pass
-
-                    # LOCATION - Try multiple selectors
-                    location = "N/A"
-
-                    # Try span with location_link class
-                    try:
-                        location_spans = card.find_elements(By.XPATH, ".//span[@class='location_link']")
-                        if location_spans:
-                            locations = [loc.text.strip() for loc in location_spans if loc.text.strip()]
-                            location = ", ".join(locations) if locations else "N/A"
-                    except:
-                        pass
-
-                    # Try links with location
-                    if location == "N/A":
-                        try:
-                            location_links = card.find_elements(By.XPATH, ".//a[contains(@href,'location')]")
-                            if location_links:
-                                locations = [loc.text.strip() for loc in location_links if loc.text.strip()]
-                                location = ", ".join(locations) if locations else "N/A"
-                        except:
-                            pass
-
-                    # Try to find "Remote" text
-                    if location == "N/A":
-                        try:
-                            if "Remote" in card_text or "remote" in card_text:
-                                location = "Remote"
-                        except:
-                            pass
-
-                    # SALARY - Try multiple selectors
-                    salary = "Not Disclosed"
-
-                    # Try span with stipend class
-                    try:
-                        salary = card.find_element(By.XPATH, ".//span[@class='stipend']").text.strip()
-                    except:
-                        pass
-
-                    # Try any element with ₹ symbol
-                    if salary == "Not Disclosed":
-                        try:
-                            salary_elem = card.find_element(By.XPATH, ".//*[contains(text(),'₹')]")
-                            salary = salary_elem.text.strip()
-                        except:
-                            pass
-
-                    # Try to extract from card text
-                    if salary == "Not Disclosed" and "₹" in card_text:
-                        for line in card_text.split('\n'):
-                            if "₹" in line:
-                                salary = line.strip()
-                                break
-
-                    # DESCRIPTION: use the whole card text so the model has something to read
-                    # (it used to get only "<title> at <company>")
-                    description = card_text.strip() or (
-                        f"{title} at {company}" if title != "N/A" else "Job posting"
-                    )
-
-                    # Create job object
-                    job = JobPosting(
-                        title=title,
-                        company=company,
-                        location=location,
-                        salary_range=salary,
-                        description=description,
-                        source_platform="Internshala"
-                    )
-
-                    # Only add if we got at least a title
-                    if title != "N/A" and len(title) > 3:
-                        jobs.append(job)
-                        print(f"✓ Added: {title} | {company} | {location} | {salary}")
-                    else:
-                        print(f"✗ Skipped: Title too short or N/A")
-
-                except Exception as e:
-                    print(f"CARD ERROR: {e}")
-                    import traceback
-                    traceback.print_exc()
-
-        except Exception as e:
-            print(f"SCRAPER ERROR: {e}")
-            import traceback
-            traceback.print_exc()
-
+            return []
         finally:
-            print("\nClosing browser...")
             driver.quit()
-
-        print(f"\n✅ TOTAL JOBS SCRAPED: {len(jobs)}")
-        return jobs
 
 
 # Test the scraper
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO)
     scraper = InternshalaScraper()
     jobs = scraper.search_jobs(keyword="python", max_jobs=10)
-    
-    print(f"\n{'='*60}")
-    print(f"RESULTS: {len(jobs)} jobs scraped")
-    print(f"{'='*60}\n")
-    
+
+    print(f"\n{'=' * 60}")
+    print(f"RESULTS: {len(jobs)} jobs scraped. {scraper.last_info}")
+    print(f"{'=' * 60}\n")
+
     for i, job in enumerate(jobs, 1):
         print(f"{i}. {job.title}")
         print(f"   Company: {job.company}")
