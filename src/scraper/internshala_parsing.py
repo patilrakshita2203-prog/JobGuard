@@ -9,19 +9,20 @@ promotions have no detail link, so they are left out automatically.
 
 import re
 from typing import Dict, List, Optional
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urljoin
 
 from bs4 import BeautifulSoup
 
 try:
+    from src.scraper.card_detection import find_cards as _find_cards
     from src.scraper.naukri_parsing import NOT_DISCLOSED, match_experience, match_salary
-except ImportError:  # running a file in src/scraper directly
+except ImportError:
+    from card_detection import find_cards as _find_cards
     from naukri_parsing import NOT_DISCLOSED, match_experience, match_salary
 
 BASE_URL = "https://internshala.com"
 DETAIL_HREF = re.compile(r"/(?:jobs?|internships?)/detail/", re.I)
 
-_MAX_CARD_TEXT = 2500          # a "card" larger than this is really the whole page
 _AD_WORDS = re.compile(r"enrol|coupon|certification|career guide|sign up now|register now", re.I)
 _UNPAID = re.compile(r"\b(unpaid|performance[- ]based)\b", re.I)
 
@@ -64,20 +65,7 @@ def _card_for(anchor):
 
 
 def find_cards(soup) -> list:
-    cards, seen = [], set()
-    for anchor in soup.find_all("a", href=DETAIL_HREF):
-        key = _norm_href(anchor["href"])
-        if key not in seen:
-            seen.add(key)
-            cards.append(_card_for(anchor))
-    if cards:
-        return cards
-
-    for selector in _CLASS_SELECTORS:
-        found = [c for c in soup.select(selector) if len(c.get_text(strip=True)) > 30]
-        if found:  # keep the outermost elements only
-            return [c for c in found if not any(p is o for o in found for p in c.parents)]
-    return []
+    return _find_cards(soup, DETAIL_HREF, _CLASS_SELECTORS)
 
 
 def _first_text(card, selectors, max_len=140, avoid: str = "") -> str:

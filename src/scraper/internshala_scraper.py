@@ -13,8 +13,10 @@ from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import WebDriverWait
 
 try:
+    from src.scraper.card_detection import detect_block
     from src.scraper.internshala_parsing import parse_listing_page
-except ImportError:  # running this file directly: python src/scraper/internshala_scraper.py
+except ImportError:
+    from card_detection import detect_block
     from internshala_parsing import parse_listing_page
 
 logger = logging.getLogger(__name__)
@@ -151,10 +153,13 @@ class InternshalaScraper:
                     return [self._to_posting(item) for item in found]
 
             self._save_debug(driver)
+            reason = detect_block(getattr(driver, "page_source", ""))
             self.last_info = (
-                "No listings were recognised on any Internshala page that was tried. The site may be asking "
-                "for a login or a human check, or its layout may have changed. A copy of the last page was "
-                "saved as debug_internshala.html and debug_internshala.png in the folder you started the app from."
+                "No listings were recognised on any Internshala page that was tried."
+                + (f" The page looks like {reason}." if reason else "")
+                + " The site may be asking for a login or a human check, or its layout may have changed. "
+                "A copy of the last page was saved as debug_internshala.html and debug_internshala.png "
+                "in the folder you started the app from."
             )
             return []
         finally:

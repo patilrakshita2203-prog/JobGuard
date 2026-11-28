@@ -1,21 +1,30 @@
 # Job scraper for live job postings
 
 import os
+import re
 import time
 import logging
 import random
 import requests
+from urllib.parse import quote
 from dataclasses import dataclass, asdict
 from typing import Optional
 from selenium import webdriver
+from selenium.common.exceptions import TimeoutException
 from selenium.webdriver.common.by import By
+from selenium.webdriver.common.keys import Keys
+from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.chrome.options import Options
 from selenium.webdriver.chrome.service import Service
 from webdriver_manager.chrome import ChromeDriverManager
 
 try:
+    from src.scraper.card_detection import detect_block
+    from src.scraper.naukri_page_parsing import parse_listing_page
     from src.scraper.naukri_parsing import extract_salary, extract_experience, NOT_DISCLOSED
-except ImportError:  # running this file directly: python src/scraper/job_scraper.py
+except ImportError:
+    from card_detection import detect_block
+    from naukri_page_parsing import parse_listing_page
     from naukri_parsing import extract_salary, extract_experience, NOT_DISCLOSED
 
 logger = logging.getLogger(__name__)
@@ -86,109 +95,169 @@ class NaukriScraper(BaseScraper):
     #: short human-readable note about the last scan (shown in the dashboard when nothing was found)
     last_info = ""
 
+    @staticmethod
+    def candidate_urls(keyword):
+        keyword=(keyword or "").strip() or "software engineer"
+        slug=re.sub(r"[^a-z0-9]+"," ",keyword.lower()).strip().replace(" ","-") or "jobs"
+        return [
+            f"https://www.naukri.com/{slug}-jobs?k={quote(keyword)}",
+            f"https://www.naukri.com/{slug}-jobs",
+            "https://www.naukri.com/jobs-in-india",
+        ]
+
+    def _wait_for_listings(self,driver):
+        try:
+            WebDriverWait(driver,self.wait_seconds).until(
+                lambda d:d.find_elements(By.XPATH,"//div[contains(@class,'cust-job-tuple')]")
+                or d.find_elements(By.CSS_SELECTOR,"a[href*='/job-listings-']")
+            )
+        except TimeoutException:
+            pass
+
+    @staticmethod
+    def _dismiss_popups(driver):
+        try:
+            driver.find_element(By.TAG_NAME,"body").send_keys(Keys.ESCAPE)
+        except Exception:
+            pass
+        try:
+            driver.execute_script(
+                "document.querySelectorAll('.modal-backdrop').forEach(e=>e.remove());"
+                "document.querySelectorAll('.modal.show,.modal.in').forEach(e=>e.style.display='none');"
+                "document.body.classList.remove('modal-open');document.body.style.overflow='auto';"
+            )
+        except Exception:
+            pass
+
+    @staticmethod
+    def _scroll(driver):
+        for _ in range(2):
+            try:
+                driver.execute_script("window.scrollTo(0,document.body.scrollHeight);")
+            except Exception:
+                return
+            time.sleep(1.5)
+
+    @staticmethod
+    def _save_debug(driver):
+        try:
+            with open("debug_naukri.html","w",encoding="utf-8") as f:
+                f.write(driver.page_source)
+        except Exception:
+            pass
+        try:
+            driver.save_screenshot("debug_naukri.png")
+        except Exception:
+            pass
+
+    def _jobs_from_page_source(self,driver,max_jobs):
+        try:
+            found=parse_listing_page(driver.page_source,max_jobs)
+        except Exception as exc:
+            logger.warning("Page-source backup failed: %s",exc)
+            return []
+        return [
+            JobPosting(
+                title=item["title"],company=item["company"],location=item["location"],
+                salary_range=item["salary_range"],experience=item["experience"],
+                description=item["description"],source_platform="Naukri",
+            )
+            for item in found
+        ]
+
+    wait_seconds = 20
+
+
     def search_jobs(self, keyword="software engineer", max_jobs=10):
         self.last_info = ""
+        urls = self.candidate_urls(keyword)
 
         options = Options()
-
-        #options.add_argument("--headless")
         options.add_argument("--disable-blink-features=AutomationControlled")
         options.add_argument("--start-maximized")
         options.add_argument("--disable-dev-shm-usage")
         options.add_argument("--no-sandbox")
-        
+        if os.getenv("JOBGUARD_SCRAPER_HEADLESS", "").strip().lower() in {"1","true","yes","on"}:
+            options.add_argument("--headless=new")
 
-        driver = webdriver.Chrome(
-            service=Service(ChromeDriverManager().install()),
-            options=options
-        )
-
-        url = f"https://www.naukri.com/{keyword.replace(' ', '-')}-jobs?k={keyword.replace(' ', '%20')}"
+        driver = webdriver.Chrome(service=Service(ChromeDriverManager().install()), options=options)
 
         try:
-            driver.get(url)
-            print("Opened URL:", url)
+            for position, url in enumerate(urls):
+                driver.get(url); print("Opened URL:", url)
+                time.sleep(5)
+                self._wait_for_listings(driver)
+                self._dismiss_popups(driver)
+                self._scroll(driver)
 
-            time.sleep(5)
-
-            cards = driver.find_elements(
-            
-                By.XPATH,
-                "//div[contains(@class,'cust-job-tuple')]"
-            
-            )
-            print("Cards found:", len(cards))
-            if not cards:
-                self.last_info = (
-                    "Naukri returned no listing cards. The page may be showing a verification check "
-                    "or its layout may have changed. Try again, or set JOBGUARD_SCRAPER_DEBUG=true."
-                )
-
-            jobs = []
-
-            for card in cards:
-
-                if len(jobs) >= max_jobs:
-                    break
-
-                try:
-
-                    title = card.text.strip().split("\n")[0].strip()
-                    if not title:  # empty or placeholder card (ads, hidden cards)
-                        continue
-
-                    company = ""
-                    location = ""
-                    salary = ""
-
+                # Method 1: original card-by-card reading
+                cards = driver.find_elements(By.XPATH, "//div[contains(@class,'cust-job-tuple')]")
+                print("Cards found:", len(cards))
+                jobs = []
+                for card in cards:
+                    if len(jobs) >= max_jobs:
+                        break
                     try:
-                        company = card.find_element(By.CLASS_NAME, "comp-name").text
-                    except:
-                        pass
-
-                    try:
-                        location = card.find_element(By.CLASS_NAME, "locWdth").text
-                    except:
-                        pass
-
-                    full_text = card.text.strip()
-
-                    # Salary + experience: Naukri shows "3-6 Lacs PA" (the old check only
-                    # looked for the rupee sign / "LPA" / "Lakhs", so it never matched)
-                    try:
-                        card_html = card.get_attribute("outerHTML") or ""
-                    except Exception:
-                        card_html = ""
-                    salary = extract_salary(card_html, full_text) or NOT_DISCLOSED
-                    experience = extract_experience(card_html, full_text)
-
-                    if DEBUG_SCRAPER and not jobs:  # dump the first card so selectors can be fixed fast
+                        title = card.text.strip().split("\n")[0].strip()
+                        if not title:
+                            continue
+                        company = location = ""
                         try:
-                            with open("debug_naukri_card.html", "w", encoding="utf-8") as f:
-                                f.write(card_html)
-                        except OSError:
+                            company = card.find_element(By.CLASS_NAME, "comp-name").text
+                        except Exception:
                             pass
-                    if DEBUG_SCRAPER:
-                        print(f"[debug] {title[:40]!r} salary={salary!r} experience={experience!r}")
+                        try:
+                            location = card.find_element(By.CLASS_NAME, "locWdth").text
+                        except Exception:
+                            pass
+                        full_text = card.text.strip()
+                        try:
+                            card_html = card.get_attribute("outerHTML") or ""
+                        except Exception:
+                            card_html = ""
+                        salary = extract_salary(card_html, full_text) or NOT_DISCLOSED
+                        experience = extract_experience(card_html, full_text)
+                        if DEBUG_SCRAPER and not jobs:
+                            try:
+                                with open("debug_naukri_card.html","w",encoding="utf-8") as f:
+                                    f.write(card_html)
+                            except OSError:
+                                pass
+                        jobs.append(JobPosting(
+                            title=title, company=company, location=location,
+                            salary_range=salary, experience=experience,
+                            description=full_text, source_platform="Naukri",
+                        ))
+                    except Exception as e:
+                        print("Card error:", e)
 
-                    job = JobPosting(
-                        title=title,
-                        company=company,
-                        location=location,
-                        salary_range=salary,
-                        experience=experience,
-                        description=full_text,
-                        source_platform="Naukri"
-                    )
+                note = ""
+                if not jobs:
+                    # Method 2: backup — find listings by their job links in the page HTML
+                    jobs = self._jobs_from_page_source(driver, max_jobs)
+                    note = " using the job links on the page, because the usual card layout was not found"
 
-                    jobs.append(job)
+                if jobs:
+                    self.last_info = f"Read {len(jobs)} listings from {url}{note}"
+                    if position == len(urls) - 1:
+                        self.last_info += (
+                            f" (no results were found for '{keyword}', so these come from the general jobs list)"
+                        )
+                    return jobs
 
-                except Exception as e:
-                    print("Error:", e)
+            self._save_debug(driver)
+            reason = detect_block(getattr(driver, "page_source", ""))
+            self.last_info = (
+                "No listings were recognised on any Naukri page that was tried."
+                + (f" The page looks like {reason}." if reason else "")
+                + " The site may be blocking automated browsers or its layout may have changed. "
+                "A copy of the last page was saved as debug_naukri.html and debug_naukri.png "
+                "in the folder you started the app from."
+            )
+            return []
         finally:
             driver.quit()
 
-        return jobs
 
     # Parse single job card
     
